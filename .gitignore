@@ -1,0 +1,37 @@
+# Byte-compiled / cache / distribución de Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Entornos virtuales y variables de entorno
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+ENV/
+
+# Poetry
+poetry.lock
+
+# Pruebas y cobertura
+.pytest_cache/
+.coverage
+htmlcov/
+*.cover
+
+# IDEs y editores
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# Logs y temporales locales
+*.log
+tmp/
+temp/
