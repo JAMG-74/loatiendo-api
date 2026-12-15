@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 
-from loatiendo_api.api.dependencies import get_seguimiento_service
+from loatiendo_api.dependencies import get_seguimiento_service
 from loatiendo_api.schemas.seguimiento import SeguimientoPublicoResponse
 from loatiendo_api.services.seguimiento_service import SeguimientoService
 

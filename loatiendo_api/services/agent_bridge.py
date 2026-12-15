@@ -1,9 +1,6 @@
-# loatiendo_api/services/agent_bridge.py
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
-
-from langchain_core.messages import HumanMessage
 
 from loatiendo_api.schemas.common import AccionHITL, EstadoIncidencia
 from loatiendo_api.schemas.webhook import WebhookEntradaRequest
@@ -14,99 +11,110 @@ class ResultadoGrafo:
     thread_id: str
     incidencia_id: UUID | None
     codigo_visible: str | None
-    estado_actual: EstadoIncidencia | None
+    estado_actual: EstadoIncidencia
     respuesta_conversacional: str
-    token_seguimiento: str | None
-    tracking_url: str | None
-    requiere_revision_humana: bool
+    token_seguimiento: str | None = None
+    tracking_url: str | None = None
+    requiere_revision_humana: bool = False
+
+
+def _construir_mensaje_usuario(texto: str) -> Any:
+    try:
+        from langchain_core.messages import HumanMessage
+
+        return HumanMessage(content=texto)
+    except ImportError:
+        return {"role": "user", "content": texto}
+
+
+def _extraer_texto_mensaje(mensaje: Any) -> str:
+    if isinstance(mensaje, dict):
+        contenido = mensaje.get("content", "")
+    else:
+        contenido = getattr(mensaje, "content", "")
+
+    if isinstance(contenido, str):
+        return contenido.strip()
+    if isinstance(contenido, list):
+        partes: list[str] = []
+        for bloque in contenido:
+            if isinstance(bloque, str):
+                partes.append(bloque)
+            elif isinstance(bloque, dict) and isinstance(bloque.get("text"), str):
+                partes.append(bloque["text"])
+        return "".join(partes).strip()
+    return str(contenido).strip()
 
 
 class AgentBridge:
-    """Puente único entre FastAPI y el grafo compilado de loatiendo_agent."""
-
-    def __init__(self, graph: Any) -> None:
-        self.graph = graph
+    def __init__(self, compiled_graph: Any) -> None:
+        self.graph = compiled_graph
 
     async def ejecutar_turno_webhook(
         self,
         payload: WebhookEntradaRequest,
         thread_id: str,
     ) -> ResultadoGrafo:
-        config = {"configurable": {"thread_id": thread_id}}
-
-        adjuntos_entrantes = [
-            {
-                "tipo": adj.tipo.value,
-                "storage_key": adj.url,
-                "url_publica_o_firmada": adj.url,
-                "nombre_archivo": adj.nombre_archivo,
-                "mime_type": adj.mime_type,
-                "tamano_bytes": adj.tamano_bytes,
-                "duracion_segundos": adj.duracion_segundos,
-                "subida_por": "vecino",
-            }
-            for adj in payload.adjuntos
-        ]
-
-        input_state: dict[str, Any] = {
-            "messages": [HumanMessage(content=payload.mensaje_texto)],
-            "adjuntos_entrantes": adjuntos_entrantes,
-            "despacho_id": str(payload.despacho_id) if payload.despacho_id else "",
-            "usuario_despacho_id": None,
-            "comunidad_id": str(payload.comunidad_id) if payload.comunidad_id else None,
+        estado_entrada: dict[str, Any] = {
+            "messages": [_construir_mensaje_usuario(payload.mensaje_texto)],
             "canal": payload.canal.value,
-            "vecino_nombre": payload.vecino_nombre,
-            "vecino_contacto": payload.remitente_contacto,
-            "vecino_vivienda": payload.vecino_vivienda,
-            "descripcion": payload.mensaje_texto or None,
+            "remitente_contacto": payload.remitente_contacto,
+            "remitente_nombre": payload.remitente_nombre,
+            "adjuntos": [adj.model_dump(mode="json") for adj in payload.adjuntos],
+            "timestamp_recepcion": payload.timestamp_recepcion.isoformat(),
         }
-
-        state_out = await self.graph.ainvoke(input_state, config=config)
-        return self._mapear_estado(thread_id, state_out)
-
-    async def reanudar_hitl(
-        self,
-        thread_id: str,
-        accion: AccionHITL,
-        usuario_id: UUID,
-        comentario: str | None = None,
-        ajustes_parte: dict[str, Any] | None = None,
-    ) -> ResultadoGrafo:
-        from langgraph.types import Command
+        if payload.despacho_id is not None:
+            estado_entrada["despacho_id"] = str(payload.despacho_id)
+        if payload.comunidad_id is not None:
+            estado_entrada["comunidad_id"] = str(payload.comunidad_id)
 
         config = {"configurable": {"thread_id": thread_id}}
-        resume_payload: dict[str, Any] = {
-            "accion_humana": accion.value,
-            "usuario_despacho_id": str(usuario_id),
-            "notas_humanas": comentario,
-        }
-        if ajustes_parte:
-            resume_payload["edicion_parte"] = ajustes_parte
+        estado_salida = await self.graph.ainvoke(estado_entrada, config=config)
 
-        state_out = await self.graph.ainvoke(Command(resume=resume_payload), config=config)
-        return self._mapear_estado(thread_id, state_out)
+        mensajes = estado_salida.get("messages") or []
+        respuesta = ""
+        for msg in reversed(mensajes):
+            rol = msg.get("role") if isinstance(msg, dict) else getattr(msg, "type", None)
+            if rol in ("assistant", "ai", None):
+                texto = _extraer_texto_mensaje(msg)
+                if texto:
+                    respuesta = texto
+                    break
 
-    def _extraer_ultima_respuesta(self, state: dict[str, Any]) -> str:
-        messages = state.get("messages") or []
-        for msg in reversed(messages):
-            msg_type = getattr(msg, "type", None)
-            if msg_type == "ai":
-                content = getattr(msg, "content", "")
-                if isinstance(content, str) and content.strip():
-                    return content.strip()
-        return "Hemos recibido tu aviso y lo estamos gestionando."
+        estado_raw = estado_salida.get("estado_incidencia") or estado_salida.get("estado_actual")
+        try:
+            estado_actual = EstadoIncidencia(estado_raw) if estado_raw else EstadoIncidencia.ABIERTA
+        except ValueError:
+            estado_actual = EstadoIncidencia.ABIERTA
 
-    def _mapear_estado(self, thread_id: str, state: dict[str, Any]) -> ResultadoGrafo:
-        inc_id_raw = state.get("incidencia_id")
-        estado_raw = state.get("estado")
+        incidencia_raw = estado_salida.get("incidencia_id")
+        incidencia_id = UUID(str(incidencia_raw)) if incidencia_raw else None
 
         return ResultadoGrafo(
             thread_id=thread_id,
-            incidencia_id=UUID(str(inc_id_raw)) if inc_id_raw else None,
-            codigo_visible=state.get("codigo_visible"),
-            estado_actual=EstadoIncidencia(estado_raw) if estado_raw else None,
-            respuesta_conversacional=self._extraer_ultima_respuesta(state),
-            token_seguimiento=state.get("token_seguimiento"),
-            tracking_url=state.get("tracking_url"),
-            requiere_revision_humana=bool(state.get("requiere_revision_humana", False)),
+            incidencia_id=incidencia_id,
+            codigo_visible=estado_salida.get("codigo_visible"),
+            estado_actual=estado_actual,
+            respuesta_conversacional=respuesta or "Hemos recibido tu mensaje y estamos procesándolo.",
+            token_seguimiento=estado_salida.get("token_seguimiento"),
+            tracking_url=estado_salida.get("tracking_url"),
+            requiere_revision_humana=bool(estado_salida.get("requiere_revision_humana", False)),
+        )
+
+    async def notificar_accion_hitl(
+        self,
+        incidencia_id: UUID,
+        accion: AccionHITL,
+        comentario: str | None = None,
+        thread_id: str | None = None,
+    ) -> None:
+        if not hasattr(self.graph, "aupdate_state"):
+            return
+        config = {"configurable": {"thread_id": thread_id or str(incidencia_id)}}
+        await self.graph.aupdate_state(
+            config,
+            {
+                "ultima_accion_hitl": accion.value,
+                "comentario_hitl": comentario,
+            },
         )

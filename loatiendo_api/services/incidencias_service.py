@@ -7,7 +7,8 @@ from fastapi import HTTPException, status
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from loatiendo_api.dependencies import UsuarioActual
+from loatiendo_api.models import UsuarioActual
+
 from loatiendo_api.schemas.common import (
     AccionHITL,
     CanalEntrada,
@@ -35,7 +36,7 @@ ESTADOS_ABIERTOS: tuple[str, ...] = (
     EstadoIncidencia.ANALIZADA_IA.value,
     EstadoIncidencia.EN_REVISION_HUMANA.value,
     EstadoIncidencia.TRAMITADA_SEGURO.value,
-    EstadoIncidencia.GREMIO_SOLICITADO.value,
+    EstadoIncidencia.TRAMITADA_PROVEEDOR.value,
 )
 
 
