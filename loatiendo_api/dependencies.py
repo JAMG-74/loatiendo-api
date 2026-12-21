@@ -4,6 +4,7 @@ from uuid import UUID
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from loatiendo_api.config import Settings, get_settings
@@ -16,6 +17,52 @@ from loatiendo_api.services.seguimiento_service import SeguimientoService
 from loatiendo_api.services.webhook_service import WebhookService
 
 _bearer_scheme = HTTPBearer(auto_error=False)
+
+
+async def _verificar_estado_sesion(
+    usuario_id: UUID,
+    despacho_id: UUID,
+) -> tuple[str, str, bool, bool]:
+    async with public_session() as db:
+        await db.execute(
+            text("SELECT set_config('app.current_despacho_id', :despacho_id, true)"),
+            {"despacho_id": str(despacho_id)},
+        )
+        row = (
+            await db.execute(
+                text(
+                    """
+                    SELECT
+                        u.nombre_completo,
+                        u.email,
+                        u.activo AS usuario_activo,
+                        d.licencia_activa
+                    FROM usuarios_despacho u
+                    JOIN despachos d ON d.id = u.despacho_id
+                    WHERE u.id = :usuario_id
+                      AND u.despacho_id = :despacho_id
+                    """
+                ),
+                {
+                    "usuario_id": str(usuario_id),
+                    "despacho_id": str(despacho_id),
+                },
+            )
+        ).mappings().first()
+
+    if not row:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Usuario o despacho no encontrado",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    return (
+        str(row["nombre_completo"]),
+        str(row["email"]),
+        bool(row["usuario_activo"]),
+        bool(row["licencia_activa"]),
+    )
 
 
 async def get_current_user(
@@ -37,25 +84,30 @@ async def get_current_user(
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    try:
-        usuario_id = UUID(str(payload["sub"]))
-        despacho_id = UUID(str(payload["despacho_id"]))
-        rol = str(payload["rol"])
-        nombre_completo = str(payload.get("nombre_completo") or payload.get("email") or "Usuario")
-        email = str(payload.get("email") or "")
-    except (KeyError, TypeError, ValueError) as exc:
+    nombre_completo, email, usuario_activo, licencia_activa = await _verificar_estado_sesion(
+        usuario_id=payload.sub,
+        despacho_id=payload.despacho_id,
+    )
+
+    if not usuario_activo:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Payload de token incompleto",
+            detail="Usuario inactivo o revocado",
             headers={"WWW-Authenticate": "Bearer"},
-        ) from exc
+        )
+
+    if not licencia_activa:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="La licencia del despacho no está activa",
+        )
 
     return UsuarioActual(
-        id=usuario_id,
-        despacho_id=despacho_id,
+        id=payload.sub,
+        despacho_id=payload.despacho_id,
         nombre_completo=nombre_completo,
         email=email,
-        rol=rol,
+        rol=payload.rol,
     )
 
 
@@ -87,6 +139,10 @@ def get_agent_bridge(request: Request) -> AgentBridge:
     return bridge
 
 
+def get_optional_agent_bridge(request: Request) -> AgentBridge | None:
+    return getattr(request.app.state, "agent_bridge", None)
+
+
 async def get_seguimiento_service(
     session: AsyncSession = Depends(get_public_db),
     settings: Settings = Depends(get_settings),
@@ -97,7 +153,7 @@ async def get_seguimiento_service(
 async def get_incidencias_service(
     session: AsyncSession = Depends(get_db),
     usuario: UsuarioActual = Depends(get_current_user),
-    agent_bridge: AgentBridge = Depends(get_agent_bridge),
+    agent_bridge: AgentBridge | None = Depends(get_optional_agent_bridge),
     settings: Settings = Depends(get_settings),
 ) -> IncidenciasService:
     return IncidenciasService(

@@ -1,11 +1,20 @@
-from loatiendo_api.config import settings
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from loatiendo_api.config import Settings, settings as default_settings
 from loatiendo_api.schemas.webhook import WebhookEntradaRequest, WebhookSalidaResponse
 from loatiendo_api.services.agent_bridge import AgentBridge
 
 
 class WebhookService:
-    def __init__(self, agent_bridge: AgentBridge) -> None:
+    def __init__(
+        self,
+        agent_bridge: AgentBridge,
+        session: AsyncSession | None = None,
+        settings: Settings | None = None,
+    ) -> None:
         self.agent_bridge = agent_bridge
+        self.session = session
+        self.settings = settings or default_settings
 
     async def procesar(self, payload: WebhookEntradaRequest) -> WebhookSalidaResponse:
         thread_id = (
@@ -18,8 +27,9 @@ class WebhookService:
             thread_id=thread_id,
         )
 
+        base_url = self.settings.frontend_base_url.rstrip("/")
         url_seguimiento = resultado.tracking_url or (
-            f"{settings.frontend_base_url.rstrip('/')}/seguimiento/{resultado.token_seguimiento}"
+            f"{base_url}/seguimiento/{resultado.token_seguimiento}"
             if resultado.token_seguimiento
             else None
         )

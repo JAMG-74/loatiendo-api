@@ -2,9 +2,9 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 import jwt
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
-from loatiendo_api.config import settings
+from loatiendo_api.config import Settings, settings as default_settings
 
 
 class TokenPayload(BaseModel):
@@ -19,6 +19,7 @@ def crear_access_token(
     despacho_id: UUID,
     rol: str,
     expires_delta: timedelta | None = None,
+    settings: Settings = default_settings,
 ) -> str:
     expire = datetime.now(UTC) + (
         expires_delta or timedelta(minutes=settings.jwt_access_token_expire_minutes)
@@ -32,10 +33,16 @@ def crear_access_token(
     return jwt.encode(payload, settings.jwt_secret_key, algorithm=settings.jwt_algorithm)
 
 
-def decodificar_access_token(token: str) -> TokenPayload:
-    raw = jwt.decode(
-        token,
-        settings.jwt_secret_key,
-        algorithms=[settings.jwt_algorithm],
-    )
-    return TokenPayload(**raw)
+def decodificar_access_token(
+    token: str,
+    settings: Settings = default_settings,
+) -> TokenPayload | None:
+    try:
+        raw = jwt.decode(
+            token,
+            settings.jwt_secret_key,
+            algorithms=[settings.jwt_algorithm],
+        )
+        return TokenPayload(**raw)
+    except (jwt.PyJWTError, ValidationError, TypeError, ValueError):
+        return None

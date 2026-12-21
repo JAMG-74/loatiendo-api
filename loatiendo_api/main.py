@@ -1,7 +1,6 @@
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
-import importlib
-import inspect
+import os
 from typing import Any
 
 from fastapi import FastAPI
@@ -13,37 +12,13 @@ from loatiendo_api.routers import auth, incidencias, seguimiento, webhook
 from loatiendo_api.services.agent_bridge import AgentBridge
 
 
-async def _cargar_grafo_loatiendo_agent() -> Any | None:
-    """Intenta construir y compilar el grafo de loatiendo_agent si está disponible."""
-    candidatos = [
-        ("loatiendo_agent.graph", ("build_graph", "create_graph", "compile_graph", "get_graph")),
-        ("loatiendo_agent", ("build_graph", "create_graph", "compile_graph", "get_graph")),
-    ]
-    for module_name, attr_names in candidatos:
-        try:
-            mod = importlib.import_module(module_name)
-        except ImportError:
-            continue
-
-        for attr_name in attr_names:
-            factory = getattr(mod, attr_name, None)
-            if callable(factory):
-                result = factory()
-                if inspect.isawaitable(result):
-                    result = await result
-                return result
-
-        graph_obj = getattr(mod, "graph", None)
-        if graph_obj is not None:
-            return graph_obj
-
-    return None
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-    grafo = await _cargar_grafo_loatiendo_agent()
-    app.state.agent_bridge = AgentBridge(grafo) if grafo is not None else None
+    agent_url = (
+        getattr(settings, "agent_service_url", None)
+        or os.getenv("AGENT_SERVICE_URL", "http://agent:8001")
+    ).strip()
+    app.state.agent_bridge = AgentBridge(agent_url) if agent_url else None
     try:
         yield
     finally:
@@ -51,10 +26,15 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
 
 def create_app() -> FastAPI:
+    es_produccion = settings.environment.strip().lower() in {"production", "prod"}
+
     app = FastAPI(
         title=settings.app_name,
         version="0.1.0",
         lifespan=lifespan,
+        docs_url=None if es_produccion else "/docs",
+        redoc_url=None if es_produccion else "/redoc",
+        openapi_url=None if es_produccion else "/openapi.json",
     )
 
     app.add_middleware(

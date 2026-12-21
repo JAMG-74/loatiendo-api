@@ -1,13 +1,15 @@
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from loatiendo_api.config import Settings
 from loatiendo_api.schemas.common import EstadoIncidencia, EventoVecinoDTO
 from loatiendo_api.schemas.seguimiento import SeguimientoPublicoResponse
 
 
 class SeguimientoService:
-    def __init__(self, db: AsyncSession) -> None:
-        self.db = db
+    def __init__(self, session: AsyncSession, settings: Settings | None = None) -> None:
+        self.db = session
+        self.settings = settings
 
     async def obtener_por_token(self, token: str) -> SeguimientoPublicoResponse | None:
         token_limpio = token.strip()
@@ -28,7 +30,16 @@ class SeguimientoService:
         eventos = [
             EventoVecinoDTO(
                 accion=ev["accion"],
-                estado_nuevo=EstadoIncidencia(ev["estado_nuevo"]) if ev.get("estado_nuevo") else None,
+                estado_anterior=(
+                    EstadoIncidencia(ev["estado_anterior"])
+                    if ev.get("estado_anterior")
+                    else None
+                ),
+                estado_nuevo=(
+                    EstadoIncidencia(ev["estado_nuevo"])
+                    if ev.get("estado_nuevo")
+                    else None
+                ),
                 mensaje=ev.get("mensaje"),
                 ocurrido_at=ev["ocurrido_at"],
             )

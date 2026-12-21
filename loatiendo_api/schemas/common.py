@@ -17,7 +17,7 @@ class EstadoIncidencia(str, Enum):
     ANALIZADA_IA = "analizada_ia"
     EN_REVISION_HUMANA = "en_revision_humana"
     TRAMITADA_SEGURO = "tramitada_seguro"
-    TRAMITADA_PROVEEDOR = "tramitada_proveedor"
+    GREMIO_SOLICITADO = "gremio_solicitado"
     RESUELTA = "resuelta"
     CERRADA = "cerrada"
     CANCELADA = "cancelada"

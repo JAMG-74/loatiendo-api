@@ -7,8 +7,8 @@ from fastapi import HTTPException, status
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from loatiendo_api.config import Settings
 from loatiendo_api.models import UsuarioActual
-
 from loatiendo_api.schemas.common import (
     AccionHITL,
     CanalEntrada,
@@ -30,20 +30,29 @@ from loatiendo_api.schemas.incidencias import (
     ListadoIncidenciasAgrupadoResponse,
     ParteGeneradoDTO,
 )
+from loatiendo_api.services.agent_bridge import AgentBridge
 
 ESTADOS_ABIERTOS: tuple[str, ...] = (
     EstadoIncidencia.ABIERTA.value,
     EstadoIncidencia.ANALIZADA_IA.value,
     EstadoIncidencia.EN_REVISION_HUMANA.value,
     EstadoIncidencia.TRAMITADA_SEGURO.value,
-    EstadoIncidencia.TRAMITADA_PROVEEDOR.value,
+    EstadoIncidencia.GREMIO_SOLICITADO.value,
 )
 
 
 class IncidenciasService:
-    def __init__(self, db: AsyncSession, usuario: UsuarioActual) -> None:
-        self.db = db
+    def __init__(
+        self,
+        session: AsyncSession,
+        usuario: UsuarioActual,
+        agent_bridge: AgentBridge | None = None,
+        settings: Settings | None = None,
+    ) -> None:
+        self.db = session
         self.usuario = usuario
+        self.agent_bridge = agent_bridge
+        self.settings = settings
 
     async def listar_agrupadas(
         self,
@@ -454,6 +463,8 @@ class IncidenciasService:
                 detail=f"No se pueden ejecutar acciones sobre una incidencia en estado '{estado_anterior.value}'",
             )
 
+        datos_adicionales = payload.datos_adicionales or {}
+
         if payload.accion == AccionHITL.CANCELAR:
             estado_nuevo = EstadoIncidencia.CANCELADA
             nuevo_paso = inc_row["paso_seguimiento_vecino"]
@@ -464,15 +475,18 @@ class IncidenciasService:
             nuevo_paso = max(inc_row["paso_seguimiento_vecino"], 4)
             mensaje_vecino = "El despacho ha validado el expediente y avanzado con la tramitación."
             mensaje_sistema = "Expediente validado y avanzado a tramitación."
-        else:  # AccionHITL.APROBAR
-            estado_nuevo = EstadoIncidencia.GREMIO_SOLICITADO
+        else:
+            estado_nuevo = EstadoIncidencia.TRAMITADA_PROVEEDOR
             nuevo_paso = max(inc_row["paso_seguimiento_vecino"], 4)
             mensaje_vecino = "El despacho ha aprobado la actuación y solicitado la intervención."
             mensaje_sistema = "Actuación aprobada y parte marcado como enviado."
 
-            # Si se envían ajustes de parte, actualizamos de forma idempotente por (incidencia_id, destino)
-            destino_raw = payload.ajustes_parte.get("destino", DestinoParte.ERP.value)
-            destino = DestinoParte(destino_raw)
+            destino_raw = str(datos_adicionales.get("destino", DestinoParte.PROVEEDOR.value))
+            try:
+                destino = DestinoParte(destino_raw)
+            except ValueError:
+                destino = DestinoParte.PROVEEDOR
+
             parte_existente = (
                 await self.db.execute(
                     text(
@@ -506,7 +520,7 @@ class IncidenciasService:
                     ),
                     {
                         "parte_id": str(parte_existente["id"]),
-                        "cuerpo_texto": payload.ajustes_parte.get("cuerpo_texto"),
+                        "cuerpo_texto": datos_adicionales.get("cuerpo_texto"),
                         "usuario_id": str(self.usuario.id),
                     },
                 )
@@ -537,7 +551,10 @@ class IncidenciasService:
             },
         )
 
-        detalle_interno = payload.comentario or f"Acción HITL '{payload.accion.value}' ejecutada por {self.usuario.email}."
+        detalle_interno = (
+            payload.comentario
+            or f"Acción HITL '{payload.accion.value}' ejecutada por {self.usuario.email}."
+        )
 
         await self.db.execute(
             text(
@@ -566,7 +583,7 @@ class IncidenciasService:
                 "estado_nuevo": estado_nuevo.value,
                 "detalle_interno": detalle_interno,
                 "mensaje_vecino": mensaje_vecino,
-                "metadatos": f'{{"ajustes_parte": {bool(payload.ajustes_parte)}}}',
+                "metadatos": f'{{"datos_adicionales": {bool(datos_adicionales)}}}',
             },
         )
 

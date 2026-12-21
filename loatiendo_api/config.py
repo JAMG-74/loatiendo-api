@@ -23,6 +23,9 @@ class Settings(BaseSettings):
     jwt_algorithm: str = "HS256"
     jwt_access_token_expire_minutes: int = 480
 
+    webhook_secret: str | None = None
+    webhook_require_auth: bool = False
+
     frontend_base_url: str = "http://localhost:3000"
     cors_origins: list[str] = ["http://localhost:3000"]
 
